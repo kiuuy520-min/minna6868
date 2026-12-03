@@ -1,101 +1,115 @@
 
-# 先導入會用到的套件
 import requests
-from bs4 import BeautifulSoup
-import time
 import os
+import time
 
-# 要查詢的股票
-stock = ["7967", "2344", "009827"]
+# 股票代號
+stocks = ["7967", "2344", "009827"]
 
-# Telegram Bot 設定
-# 建議將 Token 和 Chat ID 設定在 GitHub Secrets
+# Telegram 設定
 token = os.getenv("TELEGRAM_BOT_TOKEN")
 chat_id = os.getenv("TELEGRAM_CHAT_ID")
 
-# 檢查 Telegram 設定
 if not token or not chat_id:
-    raise ValueError("請設定 TELEGRAM_BOT_TOKEN 和 TELEGRAM_CHAT_ID")
+    raise ValueError(
+        "缺少 TELEGRAM_BOT_TOKEN 或 TELEGRAM_CHAT_ID，請檢查 GitHub Secrets"
+    )
 
-# 建立 HTTP 請求標頭
 headers = {
     "User-Agent": "Mozilla/5.0"
 }
 
-# 依序查詢股票
-for stockid in stock:
+def get_stock_price(stock_id):
+    """透過 Yahoo Finance API 查詢台股價格"""
 
-    try:
-        print(f"正在查詢股票：{stockid}")
+    # 先查詢上市股票，再嘗試上櫃股票
+    for suffix in [".TW", ".TWO"]:
+        symbol = stock_id + suffix
 
-        # 組合 Yahoo 股市網址
-        url = f"https://tw.stock.yahoo.com/quote/{stockid}.TW"
+        url = (
+            f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
+            "?range=1d&interval=1m"
+        )
 
-        # 發送請求
         response = requests.get(
             url,
             headers=headers,
-            timeout=15
+            timeout=20
         )
 
         response.raise_for_status()
 
-        # 解析 HTML
-        soup = BeautifulSoup(response.text, "html.parser")
+        data = response.json()
+        result = data.get("chart", {}).get("result")
 
-        # 尋找股價元素
-        price = None
+        if result:
+            meta = result[0].get("meta", {})
+            price = meta.get("regularMarketPrice")
 
-        for span in soup.find_all("span"):
-            classes = span.get("class", [])
+            if price is not None:
+                return price, symbol
 
-            if "Fz(32px)" in classes and "Fw(b)" in classes:
-                text = span.get_text(strip=True)
+    return None, None
 
-                if text:
-                    price = text
-                    break
 
-        # 找不到股價時
-        if not price:
-            print(f"股票 {stockid} 找不到股價")
+def send_telegram(message):
+    """發送 Telegram 通知"""
+
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+
+    response = requests.post(
+        url,
+        json={
+            "chat_id": chat_id,
+            "text": message
+        },
+        timeout=20
+    )
+
+    response.raise_for_status()
+
+    result = response.json()
+
+    if not result.get("ok"):
+        raise RuntimeError(f"Telegram 發送失敗：{result}")
+
+
+# 開始查詢股票
+success_count = 0
+
+for stock_id in stocks:
+
+    try:
+        print(f"正在查詢股票：{stock_id}")
+
+        price, symbol = get_stock_price(stock_id)
+
+        if price is None:
+            print(f"找不到股票：{stock_id}")
             continue
 
-        # 組合 Telegram 訊息
-        message = f"股票 {stockid} 即時股價為 {price}"
+        message = (
+            f"股票價格通知\n"
+            f"股票代號：{stock_id}\n"
+            f"查詢代碼：{symbol}\n"
+            f"目前報價：{price}"
+        )
 
         print(message)
 
-        # 發送 Telegram 訊息
-        telegram_url = (
-            f"https://api.telegram.org/bot{token}/sendMessage"
-        )
+        send_telegram(message)
 
-        telegram_response = requests.post(
-            telegram_url,
-            data={
-                "chat_id": chat_id,
-                "text": message
-            },
-            timeout=15
-        )
+        success_count += 1
 
-        telegram_response.raise_for_status()
+        print(f"股票 {stock_id} 通知成功")
 
-        result = telegram_response.json()
-
-        if not result.get("ok"):
-            print(f"Telegram 發送失敗：{result}")
-        
-        # 每次查詢間隔 3 秒
         time.sleep(3)
 
-    except requests.RequestException as e:
-        print(f"股票 {stockid} 網路請求錯誤：{e}")
-        continue
-
     except Exception as e:
-        print(f"股票 {stockid} 發生錯誤：{e}")
-        continue
+        print(f"股票 {stock_id} 發生錯誤：{e}")
 
 print("所有股票查詢完成！")
+print(f"成功查詢並通知：{success_count} 檔")
+
+if success_count == 0:
+    raise RuntimeError("所有股票均查詢失敗，請檢查股票代號或報價 API")
